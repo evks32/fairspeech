@@ -21,10 +21,16 @@ logger = logging.getLogger(__name__)
 class WhisperASR:
     """Wrapper for Whisper / faster-whisper inference."""
 
-    def __init__(self, model_size: str = "base", device: str = "cpu", compute_type: str = "float32"):
+    def __init__(self, model_size: str = "base", device: str | None = None, compute_type: str | None = None):
+        import torch
+        if device is None:
+            device = "cuda" if torch.cuda.is_available() else "cpu"
         self.model_size = model_size
         self.device = device
-        self.compute_type = compute_type
+        if compute_type is None:
+            self.compute_type = "float16" if self.device == "cuda" else "float32"
+        else:
+            self.compute_type = compute_type
         self.model = None
         self._backend = None
         self._init_model()

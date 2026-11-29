@@ -46,6 +46,11 @@ def run_batch_from_dataset(
 
     print(f"Connecting to Hugging Face dataset '{dataset_name}' (split='{split}', streaming=True)...")
     ds = load_dataset(dataset_name, split=split, streaming=True)
+    try:
+        from datasets import Audio
+        ds = ds.cast_column("audio", Audio(sampling_rate=16000))
+    except Exception as e:
+        print(f"Audio cast notice: {e}")
 
     # Map segment_id if gold_dataset.csv exists
     gold_path = Path(gold_csv)
@@ -56,8 +61,21 @@ def run_batch_from_dataset(
             gold_lookup[(str(r.get("speaker", "")).strip(), str(r.get("text", "")).strip())] = str(r["segment_id"])
         print(f"Loaded {len(gold_lookup)} segment mappings from {gold_csv}")
 
+    from src.asr.transcribe import format_asr_record
+    if "crisper" in model.lower():
+        from src.asr.crisper_whisper import CrisperWhisperASR
+        asr_engine = CrisperWhisperASR(device=device)
+    elif "vosk" in model.lower():
+        from src.asr.vosk_asr import VoskASR
+        asr_engine = VoskASR()
+    else:
+        from src.asr.whisper_asr import WhisperASR
+        asr_engine = WhisperASR(device=device)
+
     print(f"Running batch ASR ({model}) on {device.upper()} with limit={limit}...")
     saved_count = 0
+
+    import numpy as np
 
     for idx, item in enumerate(tqdm(ds)):
         if limit is not None and limit > 0 and saved_count >= limit:
@@ -65,17 +83,37 @@ def run_batch_from_dataset(
 
         speaker = str(item.get("speaker", "")).strip()
         ref_text = str(item.get("text", "")).strip()
-        audio_obj = item.get("audio", {})
-        audio_array = audio_obj.get("array")
+        audio_obj = item.get("audio")
+        
+        audio_array = None
+        if isinstance(audio_obj, dict):
+            audio_array = audio_obj.get("array")
+        elif hasattr(audio_obj, "get_all_samples"):
+            samples = audio_obj.get_all_samples()
+            if hasattr(samples, "data"):
+                audio_array = samples.data.squeeze().cpu().numpy()
+            elif hasattr(samples, "cpu"):
+                audio_array = samples.squeeze().cpu().numpy()
+            else:
+                audio_array = np.array(samples).squeeze()
+        elif hasattr(audio_obj, "array"):
+            audio_array = audio_obj.array
+
+        if audio_array is not None:
+            audio_array = np.asarray(audio_array, dtype=np.float32).squeeze()
 
         seg_id = gold_lookup.get((speaker, ref_text), f"SEG_{idx}")
 
-        record = transcribe_segment(
+        res = asr_engine.transcribe(
             audio_path=audio_array if audio_array is not None else f"dummy_{seg_id}.wav",
-            segment_id=seg_id,
-            model=model,
             fallback_text=ref_text,
-            device=device,
+        )
+        record = format_asr_record(
+            segment_id=seg_id,
+            source=res["source"],
+            model=res["model"],
+            transcript=res["transcript"],
+            words=res["words"],
         )
 
         out_file = target_dir / f"{seg_id}.json"
