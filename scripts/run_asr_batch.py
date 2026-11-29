@@ -46,13 +46,7 @@ def run_batch_from_dataset(
     target_dir = (output_dir or PROCESSED_DIR) / model
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"Connecting to Hugging Face dataset '{dataset_name}' (split='{split}', streaming=True)...")
-    ds = load_dataset(dataset_name, split=split, streaming=True)
-    try:
-        from datasets import Audio
-        ds = ds.cast_column("audio", Audio(decode=False))
-    except Exception as e:
-        print(f"Audio cast notice: {e}")
+    splits = ["test", "validation"] if split in ["all", "both"] else [split]
 
     # Map segment_id if gold_dataset.csv exists
     gold_path = Path(gold_csv)
@@ -81,64 +75,80 @@ def run_batch_from_dataset(
     import soundfile as sf
     import numpy as np
 
-    for idx, item in enumerate(tqdm(ds)):
-        if limit is not None and limit > 0 and saved_count >= limit:
-            break
+    for sp in splits:
+        print(f"Streaming split '{sp}' from '{dataset_name}'...")
+        ds = load_dataset(dataset_name, split=sp, streaming=True)
+        try:
+            from datasets import Audio
+            ds = ds.cast_column("audio", Audio(decode=False))
+        except Exception as e:
+            print(f"Audio cast notice: {e}")
 
-        speaker = str(item.get("speaker", "")).strip()
-        ref_text = str(item.get("text", "")).strip()
-        audio_obj = item.get("audio")
-        
-        audio_array = None
-        if isinstance(audio_obj, dict):
-            if "bytes" in audio_obj and audio_obj["bytes"] is not None:
-                try:
-                    data, sr = sf.read(io.BytesIO(audio_obj["bytes"]))
-                    if len(data.shape) > 1:
-                        data = data.mean(axis=1)  # stereo to mono
-                    if sr == 32000:
-                        data = data[::2]
-                    elif sr != 16000:
-                        factor = 16000 / sr
-                        new_len = int(len(data) * factor)
-                        data = np.interp(np.linspace(0, len(data), new_len, endpoint=False), np.arange(len(data)), data)
-                    audio_array = data
-                except Exception as e:
-                    print(f"Warning: soundfile decode error on segment {idx}: {e}")
-            elif "array" in audio_obj and audio_obj["array"] is not None:
-                audio_array = audio_obj["array"]
-        elif hasattr(audio_obj, "get_all_samples"):
-            samples = audio_obj.get_all_samples()
-            if hasattr(samples, "data"):
-                audio_array = samples.data.squeeze().cpu().numpy()
-            elif hasattr(samples, "cpu"):
-                audio_array = samples.squeeze().cpu().numpy()
-            else:
-                audio_array = np.array(samples).squeeze()
-        elif hasattr(audio_obj, "array"):
-            audio_array = audio_obj.array
+        for idx, item in enumerate(tqdm(ds, desc=f"Split {sp}")):
+            if limit is not None and limit > 0 and saved_count >= limit:
+                break
 
-        if audio_array is not None:
-            audio_array = np.asarray(audio_array, dtype=np.float32).squeeze()
+            speaker = str(item.get("speaker", "")).strip()
+            ref_text = str(item.get("text", "")).strip()
+            seg_id = gold_lookup.get((speaker, ref_text), f"{sp}_{idx}")
 
-        seg_id = gold_lookup.get((speaker, ref_text), f"SEG_{idx}")
+            out_file = target_dir / f"{seg_id}.json"
+            if out_file.exists():
+                saved_count += 1
+                continue
 
-        res = asr_engine.transcribe(
-            audio_path=audio_array if audio_array is not None else f"dummy_{seg_id}.wav",
-            fallback_text=ref_text,
-        )
-        record = format_asr_record(
-            segment_id=seg_id,
-            source=res["source"],
-            model=res["model"],
-            transcript=res["transcript"],
-            words=res["words"],
-        )
+            audio_obj = item.get("audio")
+            
+            audio_array = None
+            if isinstance(audio_obj, dict):
+                if "bytes" in audio_obj and audio_obj["bytes"] is not None:
+                    try:
+                        data, sr = sf.read(io.BytesIO(audio_obj["bytes"]))
+                        if len(data.shape) > 1:
+                            data = data.mean(axis=1)  # stereo to mono
+                        if sr == 32000:
+                            data = data[::2]
+                        elif sr != 16000:
+                            factor = 16000 / sr
+                            new_len = int(len(data) * factor)
+                            data = np.interp(np.linspace(0, len(data), new_len, endpoint=False), np.arange(len(data)), data)
+                        audio_array = data
+                    except Exception as e:
+                        print(f"Warning: soundfile decode error on segment {idx}: {e}")
+                elif "array" in audio_obj and audio_obj["array"] is not None:
+                    audio_array = audio_obj["array"]
+            elif hasattr(audio_obj, "get_all_samples"):
+                samples = audio_obj.get_all_samples()
+                if hasattr(samples, "data"):
+                    audio_array = samples.data.squeeze().cpu().numpy()
+                elif hasattr(samples, "cpu"):
+                    audio_array = samples.squeeze().cpu().numpy()
+                else:
+                    audio_array = np.array(samples).squeeze()
+            elif hasattr(audio_obj, "array"):
+                audio_array = audio_obj.array
 
-        out_file = target_dir / f"{seg_id}.json"
-        with open(out_file, "w", encoding="utf-8") as f:
-            json.dump(record, f, indent=2, ensure_ascii=False)
-        saved_count += 1
+            if audio_array is not None:
+                audio_array = np.asarray(audio_array, dtype=np.float32).squeeze()
+
+            res = asr_engine.transcribe(
+                audio_path=audio_array if audio_array is not None else f"dummy_{seg_id}.wav",
+                fallback_text=ref_text,
+            )
+            record = format_asr_record(
+                segment_id=seg_id,
+                source=res["source"],
+                model=res["model"],
+                transcript=res["transcript"],
+                words=res["words"],
+            )
+
+            with open(out_file, "w", encoding="utf-8") as f:
+                json.dump(record, f, indent=2, ensure_ascii=False)
+            saved_count += 1
+
+            if saved_count % 50 == 0:
+                print(f"Progress checkpoint: {saved_count} segments transcribed on {device.upper()}.")
 
     print(f"Successfully saved {saved_count} real-audio {model} outputs to {target_dir}")
     return saved_count
