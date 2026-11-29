@@ -34,6 +34,7 @@ def run_batch_from_dataset(
     gold_csv: Path | str = DATA_DIR / "gold_dataset.csv",
     output_dir: Path | None = None,
     device: str = "cuda",
+    backend: str = "auto",
 ) -> int:
     """Stream audio from Hugging Face dataset and transcribe using designated ASR model."""
     try:
@@ -70,7 +71,7 @@ def run_batch_from_dataset(
         asr_engine = VoskASR()
     else:
         from src.asr.whisper_asr import WhisperASR
-        asr_engine = WhisperASR(device=device)
+        asr_engine = WhisperASR(device=device, backend=backend)
 
     print(f"Running batch ASR ({model}) on {device.upper()} with limit={limit}...")
     saved_count = 0
@@ -177,6 +178,7 @@ if __name__ == "__main__":
     parser.add_argument("--model", type=str, default="whisper", choices=["whisper", "crisperwhisper", "vosk"], help="ASR model to run.")
     parser.add_argument("--limit", type=int, default=25, help="Number of segments to process (default: 25 for quick run, 0 for all).")
     parser.add_argument("--device", type=str, default="cuda", help="Inference device (cuda or cpu).")
+    parser.add_argument("--backend", type=str, default="auto", choices=["auto", "openai-whisper", "faster-whisper"], help="Whisper backend.")
     args = parser.parse_args()
 
     lim = None if args.limit <= 0 else args.limit
@@ -189,6 +191,7 @@ if __name__ == "__main__":
             limit=lim,
             gold_csv=args.csv,
             device=args.device,
+            backend=args.backend,
         )
     else:
         run_batch_from_csv(

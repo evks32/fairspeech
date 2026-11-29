@@ -5,28 +5,59 @@ Uses faster-whisper or openai-whisper to extract:
 - Word-level start and end timestamps
 - Word-level confidence scores (probabilities)
 
-Provides a mock/simulation fallback when run in lightweight or offline test environments.
+Provides automatic fallback to openai-whisper if faster-whisper encounters CUDA library loading issues (libcublas.so.12).
 """
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
+import site
 from typing import Any
 
-from src.asr.normalisation import normalise_text
-
 logger = logging.getLogger(__name__)
+
+
+def _configure_cuda_lib_paths():
+    """Auto-link pip-installed NVIDIA shared libraries into dynamic linker for Linux/Colab."""
+    try:
+        import ctypes
+        for sp in site.getsitepackages():
+            for pkg in ["cublas", "cudnn"]:
+                lib_dir = os.path.join(sp, "nvidia", pkg, "lib")
+                if os.path.isdir(lib_dir):
+                    cur_ld = os.environ.get("LD_LIBRARY_PATH", "")
+                    if lib_dir not in cur_ld:
+                        os.environ["LD_LIBRARY_PATH"] = f"{lib_dir}:{cur_ld}"
+                    for fname in sorted(os.listdir(lib_dir)):
+                        if fname.startswith("libcublas.so") or fname.startswith("libcudnn.so"):
+                            try:
+                                ctypes.CDLL(os.path.join(lib_dir, fname))
+                            except Exception:
+                                pass
+    except Exception:
+        pass
+
+
+_configure_cuda_lib_paths()
 
 
 class WhisperASR:
     """Wrapper for Whisper / faster-whisper inference."""
 
-    def __init__(self, model_size: str = "base", device: str | None = None, compute_type: str | None = None):
+    def __init__(
+        self,
+        model_size: str = "base",
+        device: str | None = None,
+        compute_type: str | None = None,
+        backend: str = "auto",
+    ):
         import torch
         if device is None:
             device = "cuda" if torch.cuda.is_available() else "cpu"
         self.model_size = model_size
         self.device = device
+        self.requested_backend = backend.lower()
         if compute_type is None:
             self.compute_type = "float16" if self.device == "cuda" else "float32"
         else:
@@ -37,55 +68,69 @@ class WhisperASR:
 
     def _init_model(self) -> None:
         """Attempt to load faster-whisper or openai-whisper; fallback to mock mode if unavailable."""
-        try:
-            from faster_whisper import WhisperModel
-            self.model = WhisperModel(self.model_size, device=self.device, compute_type=self.compute_type)
-            self._backend = "faster-whisper"
-            logger.info("Loaded faster-whisper model: %s", self.model_size)
-            return
-        except ImportError:
-            pass
+        if self.requested_backend != "openai-whisper":
+            try:
+                from faster_whisper import WhisperModel
+                self.model = WhisperModel(self.model_size, device=self.device, compute_type=self.compute_type)
+                self._backend = "faster-whisper"
+                logger.info("Loaded faster-whisper model: %s (%s)", self.model_size, self.device)
+                return
+            except Exception as e:
+                logger.info("faster-whisper init failed (%s). Trying openai-whisper...", e)
 
         try:
             import whisper
             self.model = whisper.load_model(self.model_size, device=self.device)
             self._backend = "openai-whisper"
-            logger.info("Loaded openai-whisper model: %s", self.model_size)
+            logger.info("Loaded openai-whisper model: %s (%s)", self.model_size, self.device)
             return
-        except ImportError:
-            pass
+        except Exception as e:
+            logger.info("openai-whisper init failed (%s).", e)
 
         self._backend = "mock"
-        logger.info("Whisper packages not found. Operating in mock/simulation mode.")
+        logger.info("Operating in mock/simulation mode.")
 
     def transcribe(self, audio_path: Any, fallback_text: str | None = None) -> dict[str, Any]:
         """Transcribe an audio file or array and return transcript with word timestamps and confidences."""
         audio_input = audio_path if hasattr(audio_path, "shape") else str(audio_path)
+
         if self._backend == "faster-whisper" and self.model is not None:
-            segments, _ = self.model.transcribe(audio_input, word_timestamps=True)
-            words = []
-            full_text_chunks = []
-            word_idx = 0
-            for seg in segments:
-                full_text_chunks.append(seg.text)
-                if seg.words:
-                    for w in seg.words:
-                        words.append({
-                            "i": word_idx,
-                            "word": w.word.strip(),
-                            "start": round(float(w.start), 3),
-                            "end": round(float(w.end), 3),
-                            "confidence": round(float(w.probability), 4),
-                        })
-                        word_idx += 1
-            return {
-                "source": "whisper",
-                "model": f"faster-whisper-{self.model_size}",
-                "transcript": " ".join(full_text_chunks).strip(),
-                "words": words,
-            }
+            try:
+                segments, _ = self.model.transcribe(audio_input, word_timestamps=True)
+                words = []
+                full_text_chunks = []
+                word_idx = 0
+                for seg in segments:
+                    full_text_chunks.append(seg.text)
+                    if seg.words:
+                        for w in seg.words:
+                            words.append({
+                                "i": word_idx,
+                                "word": w.word.strip(),
+                                "start": round(float(w.start), 3),
+                                "end": round(float(w.end), 3),
+                                "confidence": round(float(w.probability), 4),
+                            })
+                            word_idx += 1
+                return {
+                    "source": "whisper",
+                    "model": f"faster-whisper-{self.model_size}",
+                    "transcript": " ".join(full_text_chunks).strip(),
+                    "words": words,
+                }
+            except RuntimeError as e:
+                if "cublas" in str(e).lower() or "cudnn" in str(e).lower() or "library" in str(e).lower():
+                    logger.warning("faster-whisper runtime error (%s). Falling back seamlessly to openai-whisper...", e)
+                    import whisper
+                    self.model = whisper.load_model(self.model_size, device=self.device)
+                    self._backend = "openai-whisper"
+                    return self.transcribe(audio_path, fallback_text=fallback_text)
+                raise
 
         elif self._backend == "openai-whisper" and self.model is not None:
+            import numpy as np
+            if hasattr(audio_input, "astype"):
+                audio_input = audio_input.astype(np.float32)
             res = self.model.transcribe(audio_input, word_timestamps=True)
             words = []
             word_idx = 0
