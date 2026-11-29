@@ -52,10 +52,11 @@ class WhisperASR:
         self._backend = "mock"
         logger.info("Whisper packages not found. Operating in mock/simulation mode.")
 
-    def transcribe(self, audio_path: str | Path, fallback_text: str | None = None) -> dict[str, Any]:
-        """Transcribe an audio file and return transcript with word timestamps and confidences."""
+    def transcribe(self, audio_path: Any, fallback_text: str | None = None) -> dict[str, Any]:
+        """Transcribe an audio file or array and return transcript with word timestamps and confidences."""
+        audio_input = audio_path if hasattr(audio_path, "shape") else str(audio_path)
         if self._backend == "faster-whisper" and self.model is not None:
-            segments, _ = self.model.transcribe(str(audio_path), word_timestamps=True)
+            segments, _ = self.model.transcribe(audio_input, word_timestamps=True)
             words = []
             full_text_chunks = []
             word_idx = 0
@@ -79,7 +80,7 @@ class WhisperASR:
             }
 
         elif self._backend == "openai-whisper" and self.model is not None:
-            res = self.model.transcribe(str(audio_path), word_timestamps=True)
+            res = self.model.transcribe(audio_input, word_timestamps=True)
             words = []
             word_idx = 0
             for seg in res.get("segments", []):

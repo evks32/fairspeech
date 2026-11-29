@@ -41,10 +41,11 @@ class CrisperWhisperASR:
             self.pipeline = None
             logger.info("CrisperWhisper not loaded. Operating in mock/simulation mode.")
 
-    def transcribe(self, audio_path: str | Path, fallback_text: str | None = None) -> dict[str, Any]:
+    def transcribe(self, audio_path: Any, fallback_text: str | None = None) -> dict[str, Any]:
         """Transcribe audio returning verbatim words and timestamps (confidence is None per Table 4)."""
         if self.pipeline is not None:
-            res = self.pipeline(str(audio_path))
+            audio_input = audio_path if hasattr(audio_path, "shape") else str(audio_path)
+            res = self.pipeline(audio_input)
             chunks = res.get("chunks", [])
             words = []
             for i, chunk in enumerate(chunks):

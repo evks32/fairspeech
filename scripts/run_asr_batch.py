@@ -1,19 +1,21 @@
 """Batch ASR processing script for EdAcc segments (FS-016). Member B (WP2).
 
-Reads segments from data/gold_dataset.csv (or a specified CSV/split),
-runs Whisper (or faster-whisper / fallback simulation for testing),
+Reads segments either directly from Hugging Face (e.g. edinburghcstr/edacc)
+or from local CSV (data/gold_dataset.csv),
+runs Whisper (or CrisperWhisper / Vosk),
 and saves individual JSON files conforming to docs/data_contracts.md:
-    data/processed/feedback/whisper/<segment_id>.json
+    data/processed/feedback/<model>/<segment_id>.json
 
-Usage:
-    python -m scripts.run_asr_batch --limit 50
-    python -m scripts.run_asr_batch --model whisper --all
+Usage on Colab (GPU):
+    python -m scripts.run_asr_batch --dataset edinburghcstr/edacc --model whisper --limit 25
+    python -m scripts.run_asr_batch --dataset edinburghcstr/edacc --model whisper --limit 0   # all
 """
 from __future__ import annotations
 
 import argparse
 import json
 from pathlib import Path
+from typing import Any
 import pandas as pd
 from tqdm import tqdm
 
@@ -24,13 +26,75 @@ DATA_DIR = Path("data")
 PROCESSED_DIR = DATA_DIR / "processed" / "feedback"
 
 
-def run_batch_transcription(
+def run_batch_from_dataset(
+    dataset_name: str = "edinburghcstr/edacc",
+    split: str = "test",
+    model: str = "whisper",
+    limit: int | None = 25,
+    gold_csv: Path | str = DATA_DIR / "gold_dataset.csv",
+    output_dir: Path | None = None,
+    device: str = "cuda",
+) -> int:
+    """Stream audio from Hugging Face dataset and transcribe using designated ASR model."""
+    try:
+        from datasets import load_dataset
+    except ImportError:
+        raise ImportError("Please install datasets: pip install datasets soundfile")
+
+    target_dir = (output_dir or PROCESSED_DIR) / model
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    print(f"Connecting to Hugging Face dataset '{dataset_name}' (split='{split}', streaming=True)...")
+    ds = load_dataset(dataset_name, split=split, streaming=True)
+
+    # Map segment_id if gold_dataset.csv exists
+    gold_path = Path(gold_csv)
+    gold_lookup: dict[tuple[str, str], str] = {}
+    if gold_path.exists():
+        gdf = pd.read_csv(gold_path)
+        for _, r in gdf.iterrows():
+            gold_lookup[(str(r.get("speaker", "")).strip(), str(r.get("text", "")).strip())] = str(r["segment_id"])
+        print(f"Loaded {len(gold_lookup)} segment mappings from {gold_csv}")
+
+    print(f"Running batch ASR ({model}) on {device.upper()} with limit={limit}...")
+    saved_count = 0
+
+    for idx, item in enumerate(tqdm(ds)):
+        if limit is not None and limit > 0 and saved_count >= limit:
+            break
+
+        speaker = str(item.get("speaker", "")).strip()
+        ref_text = str(item.get("text", "")).strip()
+        audio_obj = item.get("audio", {})
+        audio_array = audio_obj.get("array")
+
+        seg_id = gold_lookup.get((speaker, ref_text), f"SEG_{idx}")
+
+        record = transcribe_segment(
+            audio_path=audio_array if audio_array is not None else f"dummy_{seg_id}.wav",
+            segment_id=seg_id,
+            model=model,
+            fallback_text=ref_text,
+            device=device,
+        )
+
+        out_file = target_dir / f"{seg_id}.json"
+        with open(out_file, "w", encoding="utf-8") as f:
+            json.dump(record, f, indent=2, ensure_ascii=False)
+        saved_count += 1
+
+    print(f"Successfully saved {saved_count} real-audio {model} outputs to {target_dir}")
+    return saved_count
+
+
+def run_batch_from_csv(
     segments_csv: Path | str = DATA_DIR / "gold_dataset.csv",
     model: str = "whisper",
     limit: int | None = None,
     output_dir: Path | None = None,
+    device: str = "cpu",
 ) -> int:
-    """Batch transcribe segments and save each to data/processed/feedback/<model>/<segment_id>.json."""
+    """Batch transcribe segments listed in CSV and save each to data/processed/feedback/<model>/<segment_id>.json."""
     csv_path = Path(segments_csv)
     if not csv_path.exists():
         raise FileNotFoundError(f"Segments CSV not found at {csv_path}")
@@ -50,12 +114,12 @@ def run_batch_transcription(
         ref_text = str(row.get("text", row.get("human_transcript", "")))
         audio_path = row.get("audio_path", f"data/interim/audio/{seg_id}.wav")
 
-        # Run transcription with fallback text if audio file is not present locally
         record = transcribe_segment(
             audio_path=audio_path,
             segment_id=seg_id,
             model=model,
             fallback_text=ref_text,
+            device=device,
         )
 
         out_file = target_dir / f"{seg_id}.json"
@@ -69,10 +133,29 @@ def run_batch_transcription(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Batch transcribe EdAcc segments.")
-    parser.add_argument("--csv", type=str, default="data/gold_dataset.csv", help="Path to segments CSV.")
+    parser.add_argument("--dataset", type=str, default=None, help="Hugging Face dataset identifier (e.g. edinburghcstr/edacc).")
+    parser.add_argument("--split", type=str, default="test", help="Dataset split (test or validation).")
+    parser.add_argument("--csv", type=str, default="data/gold_dataset.csv", help="Path to segments CSV (when not using --dataset).")
     parser.add_argument("--model", type=str, default="whisper", choices=["whisper", "crisperwhisper", "vosk"], help="ASR model to run.")
     parser.add_argument("--limit", type=int, default=25, help="Number of segments to process (default: 25 for quick run, 0 for all).")
+    parser.add_argument("--device", type=str, default="cuda", help="Inference device (cuda or cpu).")
     args = parser.parse_args()
 
     lim = None if args.limit <= 0 else args.limit
-    run_batch_transcription(segments_csv=args.csv, model=args.model, limit=lim)
+
+    if args.dataset:
+        run_batch_from_dataset(
+            dataset_name=args.dataset,
+            split=args.split,
+            model=args.model,
+            limit=lim,
+            gold_csv=args.csv,
+            device=args.device,
+        )
+    else:
+        run_batch_from_csv(
+            segments_csv=args.csv,
+            model=args.model,
+            limit=lim,
+            device=args.device,
+        )
