@@ -30,6 +30,7 @@ def run_batch_from_dataset(
     dataset_name: str = "edinburghcstr/edacc",
     split: str = "test",
     model: str = "whisper",
+    model_size: str = "base",
     limit: int | None = 25,
     gold_csv: Path | str = DATA_DIR / "gold_dataset.csv",
     output_dir: Path | None = None,
@@ -49,7 +50,7 @@ def run_batch_from_dataset(
     ds = load_dataset(dataset_name, split=split, streaming=True)
     try:
         from datasets import Audio
-        ds = ds.cast_column("audio", Audio(sampling_rate=16000))
+        ds = ds.cast_column("audio", Audio(decode=False))
     except Exception as e:
         print(f"Audio cast notice: {e}")
 
@@ -71,11 +72,13 @@ def run_batch_from_dataset(
         asr_engine = VoskASR()
     else:
         from src.asr.whisper_asr import WhisperASR
-        asr_engine = WhisperASR(device=device, backend=backend)
+        asr_engine = WhisperASR(model_size=model_size, device=device, backend=backend)
 
-    print(f"Running batch ASR ({model}) on {device.upper()} with limit={limit}...")
+    print(f"Running batch ASR ({model}-{model_size}) on {device.upper()} with limit={limit}...")
     saved_count = 0
 
+    import io
+    import soundfile as sf
     import numpy as np
 
     for idx, item in enumerate(tqdm(ds)):
@@ -88,7 +91,22 @@ def run_batch_from_dataset(
         
         audio_array = None
         if isinstance(audio_obj, dict):
-            audio_array = audio_obj.get("array")
+            if "bytes" in audio_obj and audio_obj["bytes"] is not None:
+                try:
+                    data, sr = sf.read(io.BytesIO(audio_obj["bytes"]))
+                    if len(data.shape) > 1:
+                        data = data.mean(axis=1)  # stereo to mono
+                    if sr == 32000:
+                        data = data[::2]
+                    elif sr != 16000:
+                        factor = 16000 / sr
+                        new_len = int(len(data) * factor)
+                        data = np.interp(np.linspace(0, len(data), new_len, endpoint=False), np.arange(len(data)), data)
+                    audio_array = data
+                except Exception as e:
+                    print(f"Warning: soundfile decode error on segment {idx}: {e}")
+            elif "array" in audio_obj and audio_obj["array"] is not None:
+                audio_array = audio_obj["array"]
         elif hasattr(audio_obj, "get_all_samples"):
             samples = audio_obj.get_all_samples()
             if hasattr(samples, "data"):
@@ -176,6 +194,7 @@ if __name__ == "__main__":
     parser.add_argument("--split", type=str, default="test", help="Dataset split (test or validation).")
     parser.add_argument("--csv", type=str, default="data/gold_dataset.csv", help="Path to segments CSV (when not using --dataset).")
     parser.add_argument("--model", type=str, default="whisper", choices=["whisper", "crisperwhisper", "vosk"], help="ASR model to run.")
+    parser.add_argument("--model_size", type=str, default="base", help="Model size for Whisper (tiny, base, small, medium, large-v3).")
     parser.add_argument("--limit", type=int, default=25, help="Number of segments to process (default: 25 for quick run, 0 for all).")
     parser.add_argument("--device", type=str, default="cuda", help="Inference device (cuda or cpu).")
     parser.add_argument("--backend", type=str, default="auto", choices=["auto", "openai-whisper", "faster-whisper"], help="Whisper backend.")
@@ -188,6 +207,7 @@ if __name__ == "__main__":
             dataset_name=args.dataset,
             split=args.split,
             model=args.model,
+            model_size=args.model_size,
             limit=lim,
             gold_csv=args.csv,
             device=args.device,
