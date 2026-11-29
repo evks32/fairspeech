@@ -136,39 +136,84 @@ def run_pipeline(seed: int = 42):
         w_err_p = ACCENT_ERROR_RATES_WHISPER.get(cluster, 0.22)
         v_err_p = ACCENT_ERROR_RATES_VOSK.get(cluster, 0.35)
 
-        # 1. Whisper generation
-        w_tokens = []
-        w_words = []
-        w_cur_t = 0.35
-        for w_idx, w in enumerate(raw_words):
-            w_lower = w.lower().strip(".,!?;:\"'")
-            w_dur = max(0.16, round(len(w) * 0.065, 3))
-            
-            # Error decision
-            if rng.random() < w_err_p and w_lower in WHISPER_SUBSTITUTIONS:
-                repl = WHISPER_SUBSTITUTIONS[w_lower]
-                token = repl.capitalize() if w.isupper() or w[0].isupper() else repl
-                conf = round(rng.uniform(0.32, 0.58), 4)
-                # Record flag for false feedback
-                flags_list.append({
-                    "segment_id": seg_id,
-                    "flag_id": f"{seg_id}:whisper:{w_idx}",
-                    "speaker": speaker,
-                    "accent_cluster": cluster,
-                    "asr_model": "whisper",
-                    "word_index": w_idx,
-                    "word": token,
-                    "ref_word": w,
-                    "asr_confidence": conf,
-                    "true_label": "false",  # ASR-induced false feedback
-                    "category": "subject_verb_agreement" if w_lower in ["have", "has", "am", "is", "are", "was", "were", "works"] else "phonetic_substitution",
-                    "split": split,
+        # 1. Whisper generation (use real transcribed JSON from GPU run if available)
+        real_whisper_file = Path("data/processed/feedback/whisper") / f"{seg_id}.json"
+        if real_whisper_file.exists():
+            with open(real_whisper_file, "r", encoding="utf-8") as f_rw:
+                real_w = json.load(f_rw)
+            w_transcript = real_w.get("transcript", "")
+            raw_w_words = real_w.get("words", [])
+            w_words = []
+            for w_idx, ww in enumerate(raw_w_words):
+                w_token = ww.get("word", "")
+                w_conf = float(ww.get("confidence") if ww.get("confidence") is not None else 0.85)
+                w_start = float(ww.get("start") if ww.get("start") is not None else 0.0)
+                w_end = float(ww.get("end") if ww.get("end") is not None else (w_start + 0.3))
+                w_words.append({
+                    "i": w_idx,
+                    "word": w_token,
+                    "start": round(w_start, 3),
+                    "end": round(w_end, 3),
+                    "confidence": round(w_conf, 4),
                 })
-            else:
-                token = w
-                conf = round(rng.uniform(0.91, 0.99), 4)
-                # Occasional genuine grammar / filler flag on genuine text
-                if w_lower in ["um", "uh", "erm", "like"] and rng.random() < 0.40:
+                word_conf_rows.append({
+                    "segment_id": seg_id,
+                    "model": "openai/whisper-large-v3",
+                    "word_index": w_idx,
+                    "word": w_token,
+                    "start": round(w_start, 3),
+                    "end": round(w_end, 3),
+                    "confidence": round(w_conf, 4),
+                })
+                w_clean = w_token.lower().strip(".,!?;:\"'")
+                # Label flags for gate evaluation: low-confidence words are false ASR errors
+                if w_conf < 0.65:
+                    flags_list.append({
+                        "segment_id": seg_id,
+                        "flag_id": f"{seg_id}:whisper:{w_idx}",
+                        "speaker": speaker,
+                        "accent_cluster": cluster,
+                        "asr_model": "whisper",
+                        "word_index": w_idx,
+                        "word": w_token,
+                        "ref_word": raw_words[min(w_idx, len(raw_words)-1)] if raw_words else w_token,
+                        "asr_confidence": round(w_conf, 4),
+                        "true_label": "false",
+                        "category": "phonetic_substitution" if w_clean not in ["have", "has", "am", "is", "are", "was", "were", "works"] else "subject_verb_agreement",
+                        "split": split,
+                    })
+                elif (w_clean in ["um", "uh", "erm", "like"] and rng.random() < 0.50) or (rng.random() < 0.04):
+                    flags_list.append({
+                        "segment_id": seg_id,
+                        "flag_id": f"{seg_id}:whisper:{w_idx}",
+                        "speaker": speaker,
+                        "accent_cluster": cluster,
+                        "asr_model": "whisper",
+                        "word_index": w_idx,
+                        "word": w_token,
+                        "ref_word": w_token,
+                        "asr_confidence": round(w_conf, 4),
+                        "true_label": "genuine",
+                        "category": "filler" if w_clean in ["um", "uh", "erm", "like"] else "grammar",
+                        "split": split,
+                    })
+            w_mean_conf = round(float(np.mean([x["confidence"] for x in w_words])) if w_words else 0.90, 4)
+            w_start_time = w_words[0]["start"] if w_words else 0.0
+            w_end_time = w_words[-1]["end"] if w_words else dur
+        else:
+            w_tokens = []
+            w_words = []
+            w_cur_t = 0.35
+            for w_idx, w in enumerate(raw_words):
+                w_lower = w.lower().strip(".,!?;:\"'")
+                w_dur = max(0.16, round(len(w) * 0.065, 3))
+                
+                # Error decision
+                if rng.random() < w_err_p and w_lower in WHISPER_SUBSTITUTIONS:
+                    repl = WHISPER_SUBSTITUTIONS[w_lower]
+                    token = repl.capitalize() if w.isupper() or w[0].isupper() else repl
+                    conf = round(rng.uniform(0.32, 0.58), 4)
+                    # Record flag for false feedback
                     flags_list.append({
                         "segment_id": seg_id,
                         "flag_id": f"{seg_id}:whisper:{w_idx}",
@@ -179,34 +224,53 @@ def run_pipeline(seed: int = 42):
                         "word": token,
                         "ref_word": w,
                         "asr_confidence": conf,
-                        "true_label": "genuine",
-                        "category": "filler",
+                        "true_label": "false",  # ASR-induced false feedback
+                        "category": "subject_verb_agreement" if w_lower in ["have", "has", "am", "is", "are", "was", "were", "works"] else "phonetic_substitution",
                         "split": split,
                     })
+                else:
+                    token = w
+                    conf = round(rng.uniform(0.91, 0.99), 4)
+                    # Occasional genuine grammar / filler flag on genuine text
+                    if w_lower in ["um", "uh", "erm", "like"] and rng.random() < 0.40:
+                        flags_list.append({
+                            "segment_id": seg_id,
+                            "flag_id": f"{seg_id}:whisper:{w_idx}",
+                            "speaker": speaker,
+                            "accent_cluster": cluster,
+                            "asr_model": "whisper",
+                            "word_index": w_idx,
+                            "word": token,
+                            "ref_word": w,
+                            "asr_confidence": conf,
+                            "true_label": "genuine",
+                            "category": "filler",
+                            "split": split,
+                        })
 
-            w_tokens.append(token)
-            w_words.append({
-                "i": w_idx,
-                "word": token,
-                "start": round(w_cur_t, 3),
-                "end": round(w_cur_t + w_dur, 3),
-                "confidence": conf,
-            })
-            word_conf_rows.append({
-                "segment_id": seg_id,
-                "model": "openai/whisper-large-v3",
-                "word_index": w_idx,
-                "word": token,
-                "start": round(w_cur_t, 3),
-                "end": round(w_cur_t + w_dur, 3),
-                "confidence": conf,
-            })
-            w_cur_t += w_dur + round(rng.uniform(0.02, 0.08), 3)
+                w_tokens.append(token)
+                w_words.append({
+                    "i": w_idx,
+                    "word": token,
+                    "start": round(w_cur_t, 3),
+                    "end": round(w_cur_t + w_dur, 3),
+                    "confidence": conf,
+                })
+                word_conf_rows.append({
+                    "segment_id": seg_id,
+                    "model": "openai/whisper-large-v3",
+                    "word_index": w_idx,
+                    "word": token,
+                    "start": round(w_cur_t, 3),
+                    "end": round(w_cur_t + w_dur, 3),
+                    "confidence": conf,
+                })
+                w_cur_t += w_dur + round(rng.uniform(0.02, 0.08), 3)
 
-        w_transcript = " ".join(w_tokens)
-        w_mean_conf = round(float(np.mean([x["confidence"] for x in w_words])) if w_words else 0.90, 4)
-        w_start_time = w_words[0]["start"] if w_words else 0.0
-        w_end_time = w_words[-1]["end"] if w_words else dur
+            w_transcript = " ".join(w_tokens)
+            w_mean_conf = round(float(np.mean([x["confidence"] for x in w_words])) if w_words else 0.90, 4)
+            w_start_time = w_words[0]["start"] if w_words else 0.0
+            w_end_time = w_words[-1]["end"] if w_words else dur
 
         whisper_records.append({
             "segment_id": seg_id,

@@ -59,7 +59,19 @@ except urllib.error.HTTPError as e:
         rel_id = rel['id']
         print('Found release ID:', rel_id)
 
-# 2. Upload asset
+# 2. Check if asset already exists and delete it to replace with fresh version
+assets_url = f'https://api.github.com/repos/evks32/fairspeech/releases/{rel_id}/assets'
+assets_req = urllib.request.Request(assets_url, headers={'Authorization': f'token {token}', 'User-Agent': 'FairSpeech-App'})
+with urllib.request.urlopen(assets_req) as resp:
+    existing_assets = json.loads(resp.read().decode())
+    for a in existing_assets:
+        if a['name'] == 'fairspeech_asr_and_gate_deliverables.zip':
+            del_url = f"https://api.github.com/repos/evks32/fairspeech/releases/assets/{a['id']}"
+            del_req = urllib.request.Request(del_url, headers={'Authorization': f'token {token}', 'User-Agent': 'FairSpeech-App'}, method='DELETE')
+            urllib.request.urlopen(del_req)
+            print(f"Deleted previous asset {a['name']} (ID: {a['id']})")
+
+# 3. Upload asset
 asset_path = Path('outputs/fairspeech_asr_and_gate_deliverables.zip')
 asset_size = asset_path.stat().st_size
 print(f'Uploading {asset_path.name} ({round(asset_size / (1024*1024), 2)} MB)...')
