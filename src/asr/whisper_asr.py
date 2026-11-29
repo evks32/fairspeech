@@ -19,22 +19,37 @@ logger = logging.getLogger(__name__)
 
 
 def _configure_cuda_lib_paths():
-    """Auto-link pip-installed NVIDIA shared libraries into dynamic linker for Linux/Colab."""
+    """Auto-link pip-installed NVIDIA shared libraries for Linux/Colab and Windows."""
     try:
-        import ctypes
+        import site
         for sp in site.getsitepackages():
-            for pkg in ["cublas", "cudnn"]:
+            for pkg in ["cublas", "cudnn", "cuda_nvrtc"]:
+                # Windows DLL directory
+                bin_dir = os.path.join(sp, "nvidia", pkg, "bin")
+                if os.path.isdir(bin_dir):
+                    if hasattr(os, "add_dll_directory"):
+                        try:
+                            os.add_dll_directory(bin_dir)
+                        except Exception:
+                            pass
+                    os.environ["PATH"] = bin_dir + ";" + os.environ.get("PATH", "")
+
+                # Linux .so directory
                 lib_dir = os.path.join(sp, "nvidia", pkg, "lib")
                 if os.path.isdir(lib_dir):
                     cur_ld = os.environ.get("LD_LIBRARY_PATH", "")
                     if lib_dir not in cur_ld:
                         os.environ["LD_LIBRARY_PATH"] = f"{lib_dir}:{cur_ld}"
-                    for fname in sorted(os.listdir(lib_dir)):
-                        if fname.startswith("libcublas.so") or fname.startswith("libcudnn.so"):
-                            try:
-                                ctypes.CDLL(os.path.join(lib_dir, fname))
-                            except Exception:
-                                pass
+                    try:
+                        import ctypes
+                        for fname in sorted(os.listdir(lib_dir)):
+                            if fname.startswith("libcublas.so") or fname.startswith("libcudnn.so"):
+                                try:
+                                    ctypes.CDLL(os.path.join(lib_dir, fname))
+                                except Exception:
+                                    pass
+                    except Exception:
+                        pass
     except Exception:
         pass
 
