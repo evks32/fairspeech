@@ -23,7 +23,7 @@ def show_record(record: dict) -> None:
     st.subheader("Transcript")
     st.write(record["transcript"])
     st.subheader("Fluency")
-    render_fluency(record["fluency"])
+    render_fluency(record["fluency"], record["words"])
     st.subheader("Feedback")
     render_feedback(record)
 

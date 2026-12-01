@@ -29,7 +29,7 @@ selecting people.
 **Your choice:** you can stop at any time. Closing or reloading the page deletes
 your audio and results.
 
-**Questions:** [team contact or supervisor].
+**Questions:** Juliet2.Okojie@live.uwe.ac.uk
 """
 
 CONSENT_LABEL = "I have read this notice and agree that my audio is processed as described."
