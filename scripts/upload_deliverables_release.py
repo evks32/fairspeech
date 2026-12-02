@@ -61,9 +61,13 @@ except urllib.error.HTTPError as e:
 
 assets_to_upload = [
     Path('outputs/fairspeech_asr_and_gate_deliverables.zip'),
+    Path('outputs/gate_features_v2.csv'),
     Path('outputs/gate_predictions_v2.csv'),
     Path('outputs/gate_evaluation_v2.csv'),
     Path('outputs/threshold_sweep_results_v2.csv'),
+    Path('outputs/leave_one_accent_out_v2.csv'),
+    Path('outputs/gate_shown_map_v2.csv'),
+    Path('outputs/feedback_v2_gated.zip'),
 ]
 upload_names = {p.name for p in assets_to_upload}
 
