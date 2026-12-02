@@ -59,36 +59,46 @@ except urllib.error.HTTPError as e:
         rel_id = rel['id']
         print('Found release ID:', rel_id)
 
-# 2. Check if asset already exists and delete it to replace with fresh version
+assets_to_upload = [
+    Path('outputs/fairspeech_asr_and_gate_deliverables.zip'),
+    Path('outputs/gate_predictions_v2.csv'),
+    Path('outputs/gate_evaluation_v2.csv'),
+    Path('outputs/threshold_sweep_results_v2.csv'),
+]
+upload_names = {p.name for p in assets_to_upload}
+
+# 2. Check if assets already exist and delete them to replace with fresh versions
 assets_url = f'https://api.github.com/repos/evks32/fairspeech/releases/{rel_id}/assets'
 assets_req = urllib.request.Request(assets_url, headers={'Authorization': f'token {token}', 'User-Agent': 'FairSpeech-App'})
 with urllib.request.urlopen(assets_req) as resp:
     existing_assets = json.loads(resp.read().decode())
     for a in existing_assets:
-        if a['name'] == 'fairspeech_asr_and_gate_deliverables.zip':
+        if a['name'] in upload_names:
             del_url = f"https://api.github.com/repos/evks32/fairspeech/releases/assets/{a['id']}"
             del_req = urllib.request.Request(del_url, headers={'Authorization': f'token {token}', 'User-Agent': 'FairSpeech-App'}, method='DELETE')
             urllib.request.urlopen(del_req)
             print(f"Deleted previous asset {a['name']} (ID: {a['id']})")
 
-# 3. Upload asset
-asset_path = Path('outputs/fairspeech_asr_and_gate_deliverables.zip')
-asset_size = asset_path.stat().st_size
-print(f'Uploading {asset_path.name} ({round(asset_size / (1024*1024), 2)} MB)...')
+# 3. Upload assets
+for asset_path in assets_to_upload:
+    asset_size = asset_path.stat().st_size
+    size_str = f"{round(asset_size / (1024*1024), 2)} MB" if asset_size > 1024 * 1024 else f"{round(asset_size / 1024, 2)} KB"
+    print(f'Uploading {asset_path.name} ({size_str})...')
 
-with open(asset_path, 'rb') as f:
-    data = f.read()
+    with open(asset_path, 'rb') as f:
+        data = f.read()
 
-up_url = f'https://uploads.github.com/repos/evks32/fairspeech/releases/{rel_id}/assets?name={asset_path.name}'
-up_req = urllib.request.Request(
-    up_url,
-    data=data,
-    headers={
-        'Authorization': f'token {token}',
-        'Content-Type': 'application/zip',
-        'User-Agent': 'FairSpeech-App'
-    }
-)
+    content_type = 'application/zip' if asset_path.suffix == '.zip' else 'text/csv'
+    up_url = f'https://uploads.github.com/repos/evks32/fairspeech/releases/{rel_id}/assets?name={asset_path.name}'
+    up_req = urllib.request.Request(
+        up_url,
+        data=data,
+        headers={
+            'Authorization': f'token {token}',
+            'Content-Type': content_type,
+            'User-Agent': 'FairSpeech-App'
+        }
+    )
 
-with urllib.request.urlopen(up_req) as resp:
-    print(f'Uploaded asset successfully! Status: {resp.status}')
+    with urllib.request.urlopen(up_req) as resp:
+        print(f'Uploaded {asset_path.name} successfully! Status: {resp.status}')

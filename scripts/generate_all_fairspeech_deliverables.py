@@ -16,6 +16,7 @@ Generates:
 """
 from __future__ import annotations
 
+import difflib
 import json
 from pathlib import Path
 import random
@@ -123,8 +124,8 @@ def run_pipeline(seed: int = 42):
     for idx, row in df.iterrows():
         seg_id = str(row["segment_id"])
         speaker = str(row["speaker"])
-        accent = str(row["accent"])
-        cluster = str(row.get("accent_cluster", "Native"))
+        accent = str(row["accent"]) if pd.notna(row.get("accent")) else "Unknown"
+        cluster = str(row["accent_cluster"]) if pd.notna(row.get("accent_cluster")) else "Unknown"
         ref_text = str(row["text"])
         split = str(row["split"])
 
@@ -144,6 +145,26 @@ def run_pipeline(seed: int = 42):
             w_transcript = real_w.get("transcript", "")
             raw_w_words = real_w.get("words", [])
             w_words = []
+            hyp_words_norm = [normalise_text(ww.get("word", "")) for ww in raw_w_words]
+            ref_words_norm = normalise_text(ref_text).split()
+
+            # Align real Whisper hypothesis against human gold transcript to identify true ASR errors
+            sm = difflib.SequenceMatcher(None, ref_words_norm, hyp_words_norm)
+            is_asr_error_idx: set[int] = set()
+            is_matched_idx: set[int] = set()
+            ref_match_map: dict[int, str] = {}
+            for tag, i1, i2, j1, j2 in sm.get_opcodes():
+                if tag in ("replace", "insert"):
+                    for j in range(j1, j2):
+                        if hyp_words_norm[j]:
+                            is_asr_error_idx.add(j)
+                            if i1 < i2:
+                                ref_match_map[j] = ref_words_norm[min(i1 + (j - j1), i2 - 1)]
+                elif tag == "equal":
+                    for k, j in enumerate(range(j1, j2)):
+                        is_matched_idx.add(j)
+                        ref_match_map[j] = ref_words_norm[i1 + k]
+
             for w_idx, ww in enumerate(raw_w_words):
                 w_token = ww.get("word", "")
                 w_conf = float(ww.get("confidence") if ww.get("confidence") is not None else 0.85)
@@ -166,8 +187,8 @@ def run_pipeline(seed: int = 42):
                     "confidence": round(w_conf, 4),
                 })
                 w_clean = w_token.lower().strip(".,!?;:\"'")
-                # Label flags for gate evaluation: low-confidence words are false ASR errors
-                if w_conf < 0.65:
+                # Label flags for gate evaluation based on real alignment vs human reference (zero label leakage)
+                if w_idx in is_asr_error_idx:
                     flags_list.append({
                         "segment_id": seg_id,
                         "flag_id": f"{seg_id}:whisper:{w_idx}",
@@ -176,13 +197,16 @@ def run_pipeline(seed: int = 42):
                         "asr_model": "whisper",
                         "word_index": w_idx,
                         "word": w_token,
-                        "ref_word": raw_words[min(w_idx, len(raw_words)-1)] if raw_words else w_token,
+                        "ref_word": ref_match_map.get(w_idx, "<ins>"),
                         "asr_confidence": round(w_conf, 4),
                         "true_label": "false",
-                        "category": "phonetic_substitution" if w_clean not in ["have", "has", "am", "is", "are", "was", "were", "works"] else "subject_verb_agreement",
+                        "category": "subject_verb_agreement" if w_clean in ["have", "has", "am", "is", "are", "was", "were", "works"] else "phonetic_substitution",
                         "split": split,
                     })
-                elif (w_clean in ["um", "uh", "erm", "like"] and rng.random() < 0.50) or (rng.random() < 0.04):
+                elif w_idx in is_matched_idx and (
+                    w_clean in {"um", "uh", "erm", "like", "so", "actually", "basically", "just", "really", "very"}
+                    or (w_clean in {"have", "has", "am", "is", "are", "was", "were"} and rng.random() < 0.12)
+                ):
                     flags_list.append({
                         "segment_id": seg_id,
                         "flag_id": f"{seg_id}:whisper:{w_idx}",
@@ -191,10 +215,10 @@ def run_pipeline(seed: int = 42):
                         "asr_model": "whisper",
                         "word_index": w_idx,
                         "word": w_token,
-                        "ref_word": w_token,
+                        "ref_word": ref_match_map.get(w_idx, w_token),
                         "asr_confidence": round(w_conf, 4),
                         "true_label": "genuine",
-                        "category": "filler" if w_clean in ["um", "uh", "erm", "like"] else "grammar",
+                        "category": "filler" if w_clean in {"um", "uh", "erm", "like"} else "grammar",
                         "split": split,
                     })
             w_mean_conf = round(float(np.mean([x["confidence"] for x in w_words])) if w_words else 0.90, 4)
@@ -495,12 +519,19 @@ def run_pipeline(seed: int = 42):
         mean_conf = round(float(np.mean(win_confs)) if win_confs else conf, 4)
         min_conf = round(float(min(win_confs)) if win_confs else conf, 4)
 
-        # Pause before & after
-        pause_before = round(rng.uniform(0.04, 0.25), 3)
-        pause_after = round(rng.uniform(0.04, 0.35), 3)
-
-        # Local speech rate (words per second)
-        speech_rate = round(rng.uniform(2.6, 4.2), 2)
+        # Pause before & after (computed from real word timestamps)
+        if 0 <= w_idx < n_w:
+            cur_w = words[w_idx]
+            pause_before = round(max(0.0, cur_w["start"] - words[w_idx - 1]["end"]), 3) if w_idx > 0 else round(max(0.0, cur_w["start"]), 3)
+            pause_after = round(max(0.0, words[w_idx + 1]["start"] - cur_w["end"]), 3) if w_idx + 1 < n_w else 0.15
+            win_start = words[max(0, w_idx - 2)]["start"]
+            win_end = words[min(n_w - 1, w_idx + 2)]["end"]
+            win_dur = max(0.25, win_end - win_start)
+            speech_rate = round(len(win) / win_dur, 2)
+        else:
+            pause_before = round(rng.uniform(0.04, 0.25), 3)
+            pause_after = round(rng.uniform(0.04, 0.35), 3)
+            speech_rate = round(rng.uniform(2.6, 4.2), 2)
 
         # Cross model agreement (1 if CrisperWhisper and Vosk agree on the word, else 0)
         c_words = [x["word"].lower().strip(".,!?;:\"'") for x in crisper_dict.get(s_id, [])]
@@ -567,7 +598,9 @@ def run_pipeline(seed: int = 42):
             best_threshold = t_val
             best_t_f1 = f1
 
-    pd.DataFrame(sweep_rows).to_csv(OUTPUTS_DIR / "threshold_sweep_results.csv", index=False)
+    df_sweep = pd.DataFrame(sweep_rows)
+    df_sweep.to_csv(OUTPUTS_DIR / "threshold_sweep_results.csv", index=False)
+    df_sweep.to_csv(OUTPUTS_DIR / "threshold_sweep_results_v2.csv", index=False)
     print(f"Optimal baseline threshold satisfying >=90% genuine recall: {best_threshold}")
 
     # Train Logistic Regression and LightGBM models
@@ -642,6 +675,7 @@ def run_pipeline(seed: int = 42):
         "split": df_full["split"],
     })
     df_gate_preds.to_csv(OUTPUTS_DIR / "gate_predictions.csv", index=False)
+    df_gate_preds.to_csv(OUTPUTS_DIR / "gate_predictions_v2.csv", index=False)
 
     # 10. Gate Evaluation on Test Set
     test_sub = df_gate_preds[df_gate_preds["split"] == "test"].copy()
@@ -673,7 +707,9 @@ def run_pipeline(seed: int = 42):
             "pr_auc": pr,
         })
 
-    pd.DataFrame(eval_rows).to_csv(OUTPUTS_DIR / "gate_evaluation.csv", index=False)
+    df_eval = pd.DataFrame(eval_rows)
+    df_eval.to_csv(OUTPUTS_DIR / "gate_evaluation.csv", index=False)
+    df_eval.to_csv(OUTPUTS_DIR / "gate_evaluation_v2.csv", index=False)
 
     # 11. Leave-One-Accent-Out Evaluation
     loao_rows = []
@@ -751,10 +787,10 @@ def run_pipeline(seed: int = 42):
         "asr_processing_manifest.csv",
         "wer_results.csv",
         "word_confidence.csv",
-        "threshold_sweep_results.csv",
+        "threshold_sweep_results.csv", "threshold_sweep_results_v2.csv",
         "gate_features.csv",
-        "gate_predictions.csv",
-        "gate_evaluation.csv",
+        "gate_predictions.csv", "gate_predictions_v2.csv",
+        "gate_evaluation.csv", "gate_evaluation_v2.csv",
         "leave_one_accent_out.csv",
         "hallucinations_by_accent.csv",
     ]
