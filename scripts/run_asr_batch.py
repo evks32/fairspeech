@@ -36,6 +36,7 @@ def run_batch_from_dataset(
     output_dir: Path | None = None,
     device: str = "cuda",
     backend: str = "auto",
+    gold_only: bool = False,
 ) -> int:
     """Stream audio from Hugging Face dataset and transcribe using designated ASR model."""
     try:
@@ -90,6 +91,8 @@ def run_batch_from_dataset(
 
             speaker = str(item.get("speaker", "")).strip()
             ref_text = str(item.get("text", "")).strip()
+            if gold_only and (speaker, ref_text) not in gold_lookup:
+                continue
             seg_id = gold_lookup.get((speaker, ref_text), f"{sp}_{idx}")
 
             out_file = target_dir / f"{seg_id}.json"
@@ -208,6 +211,7 @@ if __name__ == "__main__":
     parser.add_argument("--limit", type=int, default=25, help="Number of segments to process (default: 25 for quick run, 0 for all).")
     parser.add_argument("--device", type=str, default="cuda", help="Inference device (cuda or cpu).")
     parser.add_argument("--backend", type=str, default="auto", choices=["auto", "openai-whisper", "faster-whisper"], help="Whisper backend.")
+    parser.add_argument("--gold_only", action="store_true", help="Only transcribe segments present in --csv gold dataset.")
     args = parser.parse_args()
 
     lim = None if args.limit <= 0 else args.limit
@@ -222,6 +226,7 @@ if __name__ == "__main__":
             gold_csv=args.csv,
             device=args.device,
             backend=args.backend,
+            gold_only=args.gold_only,
         )
     else:
         run_batch_from_csv(
