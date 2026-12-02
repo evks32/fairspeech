@@ -99,11 +99,12 @@ def source_tables(records: list[dict], groups: dict, speakers: dict) -> tuple[li
 
         valid = {g: r for g, r in rates.items() if r is not None}
         gap = group_gap(rates)  # None if fewer than two groups have an FFR
+        named = gap is not None and gap > 0  # with no gap, no group is highest or lowest
         gaps.append({
             "flag_type": ftype,
             "gap": gap,
-            "highest": max(valid, key=valid.get) if gap is not None else None,
-            "lowest": min(valid, key=valid.get) if gap is not None else None,
+            "highest": max(valid, key=valid.get) if named else None,
+            "lowest": min(valid, key=valid.get) if named else None,
         })
     return table, gaps
 
@@ -132,7 +133,8 @@ def print_table(source: str, table: list[dict], gaps: list[dict]) -> None:
                   f"{r['genuine']} | {r['ambiguous']} | {fmt(r['ffr'])} | "
                   f"{fmt(r['ffr_low'])}–{fmt(r['ffr_high'])} |")
         g = next(g for g in gaps if g["flag_type"] == ftype)
-        print(f"\nGap: {fmt(g['gap'])} (highest {g['highest']}, lowest {g['lowest']})")
+        names = f" (highest {g['highest']}, lowest {g['lowest']})" if g["highest"] else ""
+        print(f"\nGap: {fmt(g['gap'])}{names}")
 
 
 def main() -> None:

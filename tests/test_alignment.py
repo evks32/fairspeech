@@ -40,28 +40,35 @@ def test_align_marks_insertions_and_deletions():
 
 
 @pytest.mark.parametrize("human, asr, human_flags, asr_flags, expected", [
-    # rule 4: substitution, no human flag
+    # rule 5: substitution, no human flag
     ("I have led", "I has led", [], [("grammar", SVA, 1, 1)], "false"),
     # rule 2: same flag on the human side
     ("he don't like it", "He don't like it.", [("grammar", SVA, 1, 1)], [("grammar", SVA, 1, 1)], "genuine"),
-    # rule 2 before rule 3: Whisper dropped "um" next to a real error
+    # rule 2 before rule 4: Whisper dropped "um" next to a real error
     ("she don't um like it", "She don't like it.", [("grammar", SVA, 1, 1)], [("grammar", SVA, 1, 1)], "genuine"),
-    # rule 3: deletion next to the flag
+    # rule 4: deletion next to the flag
     ("he has gone home", "he gone home", [], [("grammar", "verb_form", 1, 1)], "ambiguous"),
+    # rule 4: insertion next to the flag
+    ("he go home", "he go to home", [], [("grammar", SVA, 1, 1)], "ambiguous"),
     # rule 1: invented filler
     ("I think", "um I think", [], [("filler", "filler", 0, 0)], "false"),
     # rule 1 before rule 2: inserted word next to a real human error
     ("the people was angry", "the people is was angry", [("grammar", SVA, 2, 2)], [("grammar", SVA, 2, 2)], "false"),
+    # rule 3: inserted words inside the flag create the error (FS-028 check, SEG_8317)
+    ("you know I was", "you know you know I was", [], [("grammar", "other_grammar", 0, 3)], "false"),
+    # rule 3: a word dropped inside the flag
+    ("he has not gone", "he not gone", [], [("grammar", "verb_form", 0, 2)], "false"),
+    # rule 2 before rule 3: inserted word inside the flag, same error on the human side
+    ("he don't like it", "he don't um like it", [("grammar", SVA, 1, 2)], [("grammar", SVA, 1, 3)], "genuine"),
     # categories match, rule_ids may differ: human "uh", Whisper "um"
     ("uh I think", "Um, I think.", [("filler", "filler", 0, 0)], [("filler", "filler", 0, 0)], "genuine"),
     # different category on the human side does not count
     ("he don't like it", "He don't like it.", [("grammar", "article", 1, 1)], [("grammar", SVA, 1, 1)], "false"),
-        # a hyphenated number on one side, two words on the other, still aligns
+    # a hyphenated number on one side, two words on the other, still aligns
     ("she has twenty five cats", "She have twenty-five cats.", [], [("grammar", SVA, 1, 1)], "false"),
 ])
 def test_labelling_rules(human, asr, human_flags, asr_flags, expected):
     assert label_of(human, asr, human_flags, asr_flags) == expected
-    
 
 
 def test_counts_and_human_record_unchanged():

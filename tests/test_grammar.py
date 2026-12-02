@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.feedback import io
-from src.feedback.grammar import add_grammar_feedback, build_check_text, detect_grammar
+from src.feedback.grammar import add_grammar_feedback, build_check_text, detect_grammar, keep_match
 
 
 class FakeTool:
@@ -143,3 +143,14 @@ def test_real_languagetool_flags_asr_error_but_not_human():
     assert human["feedback"] == []
     assert any(f["text"] == "has" and f["category"] == "subject_verb_agreement"
                for f in asr["feedback"])
+
+@pytest.mark.parametrize("rule_id", [
+    "PHRASE_REPETITION", "IT_IT", "PRP_REPITION", "EN_COMPOUNDS_WORLD_FAMOUS", "EN_COMPOUNDS_E_BOOK",
+])
+def test_repetition_and_hyphen_rules_are_dropped(rule_id):
+    assert not keep_match(rule_id, "GRAMMAR")
+
+
+def test_other_rules_in_kept_categories_stay():
+    assert keep_match("DT_DT", "GRAMMAR")  # "a an" is still flagged
+    assert keep_match("NON3PRS_VERB", "GRAMMAR")

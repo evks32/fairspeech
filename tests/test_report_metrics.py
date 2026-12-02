@@ -67,3 +67,13 @@ def test_unknown_group_is_reported_but_not_in_the_gap(tmp_path):
     gap_all = next(g for g in gaps if g["flag_type"] == "all")
     assert gap_all["gap"] == pytest.approx(0.5)
     assert (gap_all["highest"], gap_all["lowest"]) == ("B", "A")
+
+
+def test_equal_rates_name_no_highest_or_lowest_group():
+    records = [record("S1", flag("filler", "genuine")), record("S3", flag("filler", "genuine"))]
+
+    _, gaps = source_tables(records, GROUPS, SPEAKERS)
+
+    gap = next(g for g in gaps if g["flag_type"] == "filler")
+    assert gap["gap"] == 0
+    assert gap["highest"] is None and gap["lowest"] is None

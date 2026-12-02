@@ -10,6 +10,8 @@ KEPT_LT_CATEGORIES = {"GRAMMAR", "CONFUSED_WORDS", "COLLOCATIONS", "NONSTANDARD_
 
 # Rules inside the kept categories that fire on written-text conventions or on
 # disfluencies (repetitions are speech, not grammar errors).
+# Rules inside the kept categories that fire on written-text conventions or on
+# disfluencies (repetitions are speech, not grammar errors).
 DISABLED_RULES = {
     "UPPERCASE_SENTENCE_START",
     "I_LOWERCASE",
@@ -19,16 +21,30 @@ DISABLED_RULES = {
     "EN_QUOTES",
     "PUNCTUATION_PARAGRAPH_END",
     "SENTENCE_WHITESPACE",
+    "EN_CONTRACTION_SPELLING",
+    # Repetitions: a speaker restarting ("I I think", "you know you know")
+    # is a disfluency, not a grammar error.
     "ENGLISH_WORD_REPEAT_RULE",
     "ENGLISH_WORD_REPEAT_BEGINNING_RULE",
-    "EN_CONTRACTION_SPELLING",
+    "PHRASE_REPETITION",
+    "ADVERB_VERB_ADVERB_REPETITION",
+    "REPEATED_VERBS",
+    "PRP_REPITION",  # sic: LanguageTool's own spelling
+    "IT_IT",
 }
+
+# Rule families disabled by prefix. EN_COMPOUNDS_* asks for a hyphen
+# ("world-famous", "e-book"): a spelling convention that does not exist in speech.
+# Found in the FS-028 manual check.
+DISABLED_PREFIXES = ("EN_COMPOUNDS",)
+
 
 def keep_match(rule_id: str, category: str) -> bool:
     """True if a LanguageTool match is a grammar issue we report for speech."""
-    if rule_id in DISABLED_RULES:
+    if rule_id in DISABLED_RULES or rule_id.startswith(DISABLED_PREFIXES):
         return False
     return category.upper() in KEPT_LT_CATEGORIES
+
 
 def detect_grammar(record: dict, tool) -> tuple[list[dict], int]:
     """Return grammar flags for one record in the contract format, and the number

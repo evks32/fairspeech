@@ -13,11 +13,16 @@ Steps:
    1. every flagged token is an ASR insertion (never said)   -> false
    2. the human record has a flag of the same type and
       category within one aligned token                      -> genuine
-   3. an insertion or deletion touches the flag              -> ambiguous
-   4. otherwise                                              -> false
+   3. the ASR inserted or dropped words inside the flag      -> false
+   4. an insertion or deletion right next to the flag        -> ambiguous
+   5. otherwise                                              -> false
    Genuine is checked before ambiguous because Whisper often drops fillers:
    every dropped "um" is a deletion, and real errors next to it must not be
    thrown out of training.
+   Rule 3 comes from the FS-028 manual check: when the ASR adds words inside
+   the flagged span (e.g. "you know YOU KNOW" from an inserted "you know"),
+   the ASR created the error, so the flag is false, not ambiguous. Ambiguous is
+   kept for changes next to the flag, where it is unclear what caused it.
 """
 from __future__ import annotations
 
@@ -82,7 +87,7 @@ def _token_span(flag: dict, word_index: list[int]) -> list[int]:
 
 
 def label_flag(flag, asr_pos, hyp_to_ref, deletion_before, human_spans) -> str:
-    """Apply the four rules to one ASR flag (asr_pos = its token positions)."""
+    """Apply the five rules to one ASR flag (asr_pos = its token positions)."""
     if not asr_pos:
         return "ambiguous"  # nothing to align (should not happen)
 
@@ -98,15 +103,21 @@ def label_flag(flag, asr_pos, hyp_to_ref, deletion_before, human_spans) -> str:
         if ftype == flag["type"] and category == flag["category"] and h_lo <= hi and h_hi >= lo:
             return "genuine"
 
-    # Rule 3: an insertion or deletion touches the flag.
+    # Rule 3: the ASR added or dropped words inside the flagged span.
     first, last = min(asr_pos), max(asr_pos)
+    if any(hyp_to_ref[p] is None for p in asr_pos):
+        return "false"
+    if any(deletion_before[p] for p in range(first + 1, last + 1)):
+        return "false"
+
+    # Rule 4: an insertion or deletion right next to the flag.
     neighbours = [p for p in (first - 1, last + 1) if 0 <= p < len(hyp_to_ref)]
-    if any(hyp_to_ref[p] is None for p in neighbours + asr_pos):
+    if any(hyp_to_ref[p] is None for p in neighbours):
         return "ambiguous"
-    if any(deletion_before[p] for p in range(first, last + 2)):
+    if deletion_before[first] or deletion_before[last + 1]:
         return "ambiguous"
 
-    # Rule 4
+    # Rule 5
     return "false"
 
 
